@@ -477,6 +477,11 @@ func startRecordingProxy(t *testing.T, c forwardingCase) (*httptest.Server, <-ch
 			w.WriteHeader(http.StatusSwitchingProtocols)
 			return
 		}
+		// The proxy dials through http.DefaultTransport, and closing any
+		// httptest.Server drops that transport's idle connections. A bodyless
+		// response is pooled as idle just before it is delivered, so keep this
+		// connection out of the pool or a parallel Close could fail the request.
+		w.Header().Set("Connection", "close")
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	p := supervise.NewProxy("127.0.0.1:0", proxyTestLogger())
@@ -578,7 +583,8 @@ func forwardingCases() []forwardingCase {
 }
 
 // sendThroughProxy sends one request for c through front, as a WebSocket upgrade
-// when upgrade is set.
+// when upgrade is set. It uses front's own transport, which other tests' servers
+// do not touch when they close.
 func sendThroughProxy(t *testing.T, front *httptest.Server, c forwardingCase, upgrade bool) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, front.URL+"/x", http.NoBody)
@@ -595,7 +601,7 @@ func sendThroughProxy(t *testing.T, front *httptest.Server, c forwardingCase, up
 		req.Header.Set("Upgrade", "websocket")
 		want = http.StatusSwitchingProtocols
 	}
-	resp, err := http.DefaultTransport.RoundTrip(req)
+	resp, err := front.Client().Transport.RoundTrip(req)
 	if err != nil {
 		t.Fatalf("round trip: %v", err)
 	}
