@@ -116,16 +116,19 @@ func TestHelperProcessReloadChild(t *testing.T) {
 	// trapping — but to keep this helper minimal we rely on the OS
 	// closing us on process exit when the supervisor SIGKILL's. SIGTERM
 	// triggers srv.Shutdown via a separate goroutine watching signals.
+	//
+	// The trap is installed before Serve: callers treat a 200 from /health
+	// as proof that SIGTERM is already handled.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGTERM)
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(l) }()
 
-	// Trap SIGTERM via a tiny os/signal — we want clean exit code 0 on
+	// SIGTERM is trapped via a tiny os/signal — we want clean exit code 0 on
 	// SIGTERM so the orchestrator records a clean shutdown. We skip
 	// srv.Shutdown (which can be slow under -race) and call os.Exit
 	// directly: tests don't need a graceful Goroutine drain in the
 	// subprocess.
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGTERM)
 	select {
 	case <-sigCh:
 		if slowTerm > 0 {

@@ -22,8 +22,6 @@ import (
 	"github.com/mrz1836/hush/internal/vault/securebytes"
 )
 
-const serveIntegrationPollTimeout = 15 * time.Second
-
 // syncBuffer is a goroutine-safe wrapper around bytes.Buffer used by serve
 // integration tests that poll stderr while runServe writes to it.
 type syncBuffer struct {
@@ -202,7 +200,7 @@ func TestServe_StartAndShutdown(t *testing.T) {
 	// Poll /hz until 200 OK or timeout, but exit early if
 	// runServe returned an error before binding.
 	target := "http://" + listener.Addr().String() + "/h/abcdef/hz"
-	deadline := time.Now().Add(serveIntegrationPollTimeout)
+	deadline := time.Now().Add(serveStartupPollTimeout)
 	var resp *http.Response
 poll:
 	for time.Now().Before(deadline) {
@@ -225,7 +223,7 @@ poll:
 	if resp == nil {
 		cancel()
 		<-errCh
-		t.Fatalf("/hz never returned 200 within %s; stderr=%q", serveIntegrationPollTimeout, stderr.String())
+		t.Fatalf("/hz never returned 200 within %s; stderr=%q", serveStartupPollTimeout, stderr.String())
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
@@ -385,7 +383,7 @@ func TestServeAllowClockSkewDowngradesProbeFailure(t *testing.T) {
 	// gate under --allow-clock-skew; downstream chassis behavior
 	// (interface-list checks, /hz handlers) is covered by other
 	// integration tests and not the subject of this fixture.
-	deadline := time.Now().Add(serveIntegrationPollTimeout)
+	deadline := time.Now().Add(serveStartupPollTimeout)
 	var overrideObserved bool
 overridePoll:
 	for time.Now().Before(deadline) {

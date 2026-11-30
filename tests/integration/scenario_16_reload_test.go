@@ -126,7 +126,12 @@ func scenario16HappyPath(t *testing.T) {
 		pollWg       sync.WaitGroup
 		pollFailures atomic.Uint64
 		pollCount    atomic.Uint64
+		firstFailure atomic.Pointer[string]
 	)
+	recordFailure := func(detail string) {
+		pollFailures.Add(1)
+		firstFailure.CompareAndSwap(nil, &detail)
+	}
 	pollWg.Add(1)
 	go func() {
 		defer pollWg.Done()
@@ -145,13 +150,14 @@ func scenario16HappyPath(t *testing.T) {
 				if errors.Is(err, context.Canceled) {
 					return
 				}
-				pollFailures.Add(1)
+				recordFailure("request error: " + err.Error())
 				continue
 			}
 			code := resp.StatusCode
+			reason := resp.Header.Get("X-Hush-Proxy-Reason")
 			_ = resp.Body.Close()
 			if code != http.StatusOK {
-				pollFailures.Add(1)
+				recordFailure(fmt.Sprintf("status %d, proxy reason %q", code, reason))
 			}
 		}
 	}()
@@ -187,7 +193,8 @@ func scenario16HappyPath(t *testing.T) {
 		t.Fatalf("scenario16: poll worker never executed; harness wiring broken")
 	}
 	if failures := pollFailures.Load(); failures != 0 {
-		t.Errorf("scenario16: proxy lost availability during swap: %d/%d polls failed", failures, pollCount.Load())
+		t.Errorf("scenario16: proxy lost availability during swap: %d/%d polls failed; first failure: %s",
+			failures, pollCount.Load(), *firstFailure.Load())
 	}
 
 	// Post-swap: the proxy must now serve the new child's PID.
