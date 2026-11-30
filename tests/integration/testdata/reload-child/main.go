@@ -90,9 +90,7 @@ func main() {
 	})
 
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 2 * time.Second}
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.Serve(listener) }()
-
+	// Installed before Serve so a reachable child already handles SIGTERM.
 	sigCh := make(chan os.Signal, 1)
 	if ignoreSIGTERM {
 		signal.Ignore(syscall.SIGTERM)
@@ -100,6 +98,9 @@ func main() {
 	} else {
 		signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 	}
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(listener) }()
 
 	fmt.Fprintf(os.Stdout, "reload-child %s ready on %s pid=%d\n", version, addr, os.Getpid())
 
@@ -111,5 +112,14 @@ func main() {
 			os.Exit(4)
 		}
 	}
-	_ = srv.Close()
+
+	// Let in-flight requests finish, as a well-behaved reload child must:
+	// the supervisor sends SIGTERM as soon as the proxy points at the
+	// replacement, while requests routed here may still be running. The
+	// bound stays under the harness's 500ms default shutdown grace.
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		_ = srv.Close()
+	}
 }

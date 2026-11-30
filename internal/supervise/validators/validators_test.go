@@ -875,7 +875,9 @@ func runRefused(t *testing.T, pc providerCase) {
 	srv.Close() // close immediately so the next dial is refused.
 
 	client := &http.Client{
-		Timeout: 200 * time.Millisecond,
+		// Generous: a refused dial returns at once, and a tight timeout
+		// would turn a slow scheduler into ErrValidatorTimeout.
+		Timeout: 10 * time.Second,
 		Transport: rewriteTransport{
 			from: pc.fixedHost,
 			to:   url,

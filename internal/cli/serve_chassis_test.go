@@ -18,6 +18,12 @@ import (
 	"github.com/mrz1836/hush/internal/vault/securebytes"
 )
 
+// serveStartupPollTimeout bounds how long tests wait for runServe to come
+// online. Startup runs Argon2id at production cost, which takes about 10s
+// under the race detector on an idle machine and longer when packages run
+// in parallel. Polls return as soon as the server is ready.
+const serveStartupPollTimeout = 2 * time.Minute
+
 // stubInterfaceLister returns a single 100.64.x.x address so the
 // chassis's tailscale_bind check passes without a real Tailscale
 // interface. Mirrors the chassis's own test_support pattern.
@@ -156,9 +162,9 @@ func TestRunServe_ChassisLifecycle(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- runServe(ctx, out, errStream, deps) }()
 
-	// Poll /h/abcdef/hz until 200 or 5s.
+	// Poll /h/abcdef/hz until 200 or serveStartupPollTimeout.
 	target := "http://" + listener.Addr().String() + "/h/abcdef/hz"
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(serveStartupPollTimeout)
 	var resp *http.Response
 poll:
 	for time.Now().Before(deadline) {
@@ -182,7 +188,7 @@ poll:
 	if resp == nil {
 		cancel()
 		<-errCh
-		t.Fatalf("/hz never returned 200 within 5s; stderr=%q", stderr.String())
+		t.Fatalf("/hz never returned 200 within %s; stderr=%q", serveStartupPollTimeout, stderr.String())
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()

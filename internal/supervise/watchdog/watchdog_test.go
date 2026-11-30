@@ -20,6 +20,11 @@ import (
 	"github.com/mrz1836/hush/internal/testutil"
 )
 
+// expectedAlertWait bounds waits for an alert that must arrive. It is
+// generous because a passing test returns as soon as the alert lands; a
+// tight bound only measures scheduler latency under a loaded race build.
+const expectedAlertWait = 5 * time.Second
+
 // -------------------- test helpers --------------------
 
 type capturedRecord struct {
@@ -349,8 +354,8 @@ func TestWatchdog_PatternMatchEmitsAlert(t *testing.T) {
 		if ev.Time.IsZero() {
 			t.Errorf("want non-zero Time, got zero")
 		}
-	case <-time.After(100 * time.Millisecond):
-		t.Fatal("no alert within 100ms")
+	case <-time.After(expectedAlertWait):
+		t.Fatalf("no alert within %s", expectedAlertWait)
 	}
 }
 
@@ -429,7 +434,7 @@ func TestWatchdog_MultipleMatchesOnSameLine(t *testing.T) {
 
 	wd.Ingest([]byte("HTTP 401 Unauthorized"))
 
-	deadline := time.After(150 * time.Millisecond)
+	deadline := time.After(expectedAlertWait)
 	got := map[string]int{}
 	for len(got) < 2 {
 		select {
@@ -463,7 +468,7 @@ func TestWatchdog_MultipleSpansSingleEmit(t *testing.T) {
 		if ev.Pattern != "p-401" {
 			t.Errorf("unexpected pattern: %q", ev.Pattern)
 		}
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(expectedAlertWait):
 		t.Fatal("expected one alert")
 	}
 
