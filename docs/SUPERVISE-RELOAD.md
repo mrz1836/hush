@@ -452,6 +452,47 @@ orphans deterministically. v1 leaves it to the OS.
   Discord approval is required. This is the same path
   `supervisor_silent_refill` already uses on a normal child restart.
 
+### Forwarding headers
+
+The proxy decides, per request, whether the child sees forwarding
+headers. There is no configuration key for this.
+
+**Direct-local requests reach the child with no forwarding headers.**
+A request is direct-local only if all three of these hold:
+
+1. **The TCP peer is loopback** — `127.0.0.0/8`, its IPv4-mapped IPv6
+   form, or `::1`. Locality comes from the peer address of the
+   connection, never from a header.
+2. **The request, as received, carries no proxy evidence.** The
+   presence of any of these headers counts, even with an empty value:
+   `Forwarded`, `Via`, `X-Real-IP`, any `X-Forwarded-*`,
+   `CF-Connecting-IP`, `True-Client-IP`, or any `Tailscale-*`.
+   Naming one of them in `Connection` does not hide it.
+3. **The `Host` is a loopback name** — `localhost` (any case) or a
+   loopback IP literal, with or without a port. This is also what
+   rejects DNS-rebinding pages. Look-alikes such as
+   `localhost.example.com`, and malformed values, do not qualify.
+
+**Every other request gets a rebuilt `X-Forwarded-*` set** from the
+proxy: `X-Forwarded-Host` and `X-Forwarded-Proto`, plus
+`X-Forwarded-For` naming the TCP peer (omitted if the peer address
+does not parse). Client-supplied `Forwarded` and
+`X-Forwarded-For` / `-Host` / `-Proto` values never reach the child.
+What happens to the rest depends on the peer:
+
+- **Loopback peer:** client-supplied `X-Real-IP` and every other
+  `X-Forwarded-*` header are removed as well, so a child that trusts
+  this proxy cannot be given a spoofed client address.
+- **Any other peer, or a peer address that does not parse:** the other
+  end-to-end headers pass through unchanged.
+
+**Limits.** A local forwarder that adds no proxy header and sends a
+loopback `Host` cannot be told apart from a local client. Examples are
+a bare reverse proxy, `socat`, and SSH port forwarding. Do not put
+such a forwarder in front of a loopback listener: everyone who can
+reach it would look like a local client to the child. If one is there
+anyway, the child's own authentication is the only control.
+
 ---
 
 ## 9. Future strategies — socket activation (not yet implemented)

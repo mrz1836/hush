@@ -25,7 +25,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -116,17 +119,8 @@ func (p *Proxy) Start(ctx context.Context) error {
 		return fmt.Errorf("supervise: proxy listen %q: %w", p.listenAddr, err)
 	}
 
-	rp := &httputil.ReverseProxy{
-		Rewrite:      p.rewrite,
-		ErrorHandler: p.errorHandler,
-		// Discard the default stdlib logger so internal proxy errors
-		// (closed connections during swap) do not leak to stderr. The
-		// supervisor's slog ErrorHandler emits structured failures.
-		ErrorLog: nil,
-	}
-
 	srv := &http.Server{
-		Handler:           rp,
+		Handler:           p.handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -228,18 +222,41 @@ func (p *Proxy) serve(l net.Listener, srv *http.Server) {
 	}
 }
 
+// handler returns the reverse-proxy handler that serves every request.
+func (p *Proxy) handler() http.Handler {
+	return &httputil.ReverseProxy{
+		Rewrite:      p.rewrite,
+		ErrorHandler: p.errorHandler,
+		// Discard the default stdlib logger so internal proxy errors
+		// (closed connections during swap) do not leak to stderr. The
+		// supervisor's slog ErrorHandler emits structured failures.
+		ErrorLog: nil,
+	}
+}
+
 // rewrite is the per-request rewrite hook (the Rewrite replacement for the
 // deprecated Director). It rewrites the outbound URL to point at the active
-// backend (read once via atomic.Load).
+// backend (read once via atomic.Load) and decides which forwarding headers the
+// backend sees.
 //
-// SetXForwarded reproduces the X-Forwarded-* headers Director set
-// automatically; unlike Director's append behavior it also strips any
-// client-supplied values, so a downstream caller cannot spoof them.
+// A direct-local request (see isDirectLocal) reaches the backend with no
+// forwarding headers at all, as if the client had dialed the backend's loopback
+// port itself. Every other request gets a fresh X-Forwarded-* set from
+// SetXForwarded; client-supplied For/Host/Proto values never survive.
+//
+// A loopback client that is not direct-local additionally loses every other
+// client-supplied X-Forwarded-* header and X-Real-IP, because a backend that
+// trusts this proxy would otherwise believe them.
 //
 // When no backend is set, rewrite leaves the outbound URL pointed at a
 // sentinel host so ErrorHandler can return 503 without attempting a dial.
 func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
-	pr.SetXForwarded()
+	if loopback := isLoopbackPeer(pr.In.RemoteAddr); !loopback || !isDirectLocal(pr.In) {
+		if loopback {
+			stripClientForwarding(pr.Out.Header)
+		}
+		pr.SetXForwarded()
+	}
 	b := p.backend.Load()
 	if b == nil {
 		// Sentinel URL so the transport's dial fails fast; ErrorHandler
@@ -256,6 +273,68 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	pr.Out.URL.Scheme = b.url.Scheme
 	pr.Out.URL.Host = b.url.Host
 	pr.Out.Host = b.url.Host
+}
+
+// isDirectLocal reports whether a request from a loopback peer is a plain local
+// client: no header says it passed through another proxy or tunnel, and it
+// addressed a loopback host (which rejects DNS-rebinding pages).
+//
+// It must be given the inbound request. ReverseProxy has already removed
+// Forwarded, X-Forwarded-For/Host/Proto and every header named in Connection
+// from the outbound copy by the time Rewrite runs, so checking that copy would
+// classify proxied requests as local.
+func isDirectLocal(in *http.Request) bool {
+	return !hasProxyEvidence(in.Header) && isLoopbackHost(in.Host)
+}
+
+// isLoopbackPeer reports whether remoteAddr, the TCP peer address, is loopback
+// (127.0.0.0/8, its IPv4-mapped IPv6 form, or ::1). An address that does not
+// parse is not loopback.
+func isLoopbackPeer(remoteAddr string) bool {
+	ap, err := netip.ParseAddrPort(remoteAddr)
+	return err == nil && ap.Addr().IsLoopback()
+}
+
+// isLoopbackHost reports whether a Host header value, with or without a port,
+// is "localhost" or a loopback IP literal. Names are compared whole, so
+// "localhost.example.com" and "127.0.0.1.example.com" do not match. A malformed
+// value, such as a port that is not a number or an IPv6 literal without
+// brackets, is not loopback.
+func isLoopbackHost(host string) bool {
+	if _, _, err := net.SplitHostPort(host); err != nil {
+		host += ":80" // no port; add one so a single strict parse covers both forms
+	}
+	if name, port, _ := strings.Cut(host, ":"); strings.EqualFold(name, "localhost") {
+		_, err := strconv.ParseUint(port, 10, 16)
+		return err == nil
+	}
+	ap, err := netip.ParseAddrPort(host)
+	return err == nil && ap.Addr().Zone() == "" && ap.Addr().IsLoopback()
+}
+
+// hasProxyEvidence reports whether any header shows that the request passed
+// through a proxy or tunnel. Presence is enough; the value may be empty.
+func hasProxyEvidence(h http.Header) bool {
+	for name := range h {
+		switch name = strings.ToLower(name); name {
+		case "forwarded", "x-real-ip", "via", "cf-connecting-ip", "true-client-ip":
+			return true
+		default:
+			if strings.HasPrefix(name, "x-forwarded-") || strings.HasPrefix(name, "tailscale-") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// stripClientForwarding removes X-Real-IP and every X-Forwarded-* header.
+func stripClientForwarding(h http.Header) {
+	for name := range h {
+		if n := strings.ToLower(name); n == "x-real-ip" || strings.HasPrefix(n, "x-forwarded-") {
+			delete(h, name)
+		}
+	}
 }
 
 // proxyNoBackendKey is the context key used to flag a request that hit
