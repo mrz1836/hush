@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -458,5 +459,211 @@ func TestProxy_ListenAddrAfterStop(t *testing.T) {
 	// TestProxy_StopReleasesListener.
 	if got := p.ListenAddr(); got == "" {
 		t.Fatalf("ListenAddr empty after Stop; want last-bound %q", addr)
+	}
+}
+
+// startRecordingProxy wires a started proxy to a backend that records each
+// request's headers, and returns a server in front of the proxy handler. The
+// server sets c's Host exactly, because the Go client drops an IPv6 zone, and
+// overrides RemoteAddr when c.remote is non-empty.
+func startRecordingProxy(t *testing.T, c forwardingCase) (*httptest.Server, <-chan http.Header) {
+	t.Helper()
+	got := make(chan http.Header, 1)
+	_, port := startBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Clone()
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			w.Header().Set("Connection", "Upgrade")
+			w.Header().Set("Upgrade", "websocket")
+			w.WriteHeader(http.StatusSwitchingProtocols)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	p := supervise.NewProxy("127.0.0.1:0", proxyTestLogger())
+	if err := p.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = p.Stop(context.Background()) })
+	if err := p.SetBackend(port); err != nil {
+		t.Fatalf("SetBackend: %v", err)
+	}
+	h := supervise.ProxyHandler(p)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Host = c.host
+		if c.remote != "" {
+			r.RemoteAddr = c.remote
+		}
+		h.ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	return front, got
+}
+
+// forwardingHeaders lists the forwarding headers present in h.
+func forwardingHeaders(h http.Header) []string {
+	var out []string
+	for name := range h {
+		n := strings.ToLower(name)
+		if n == "forwarded" || n == "x-real-ip" || n == "via" || strings.HasPrefix(n, "x-forwarded-") ||
+			strings.HasPrefix(n, "tailscale-") || n == "cf-connecting-ip" || n == "true-client-ip" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// forwardingCase is one request through the proxy. direct means the backend
+// must see no forwarding header at all.
+type forwardingCase struct {
+	name   string
+	remote string // TCP peer; empty keeps the real loopback peer
+	host   string
+	header [][2]string
+	direct bool
+}
+
+// forwardingCases covers the peer, Host and header rules, plus every evidence
+// header with a value, with an empty value, and hidden behind Connection.
+func forwardingCases() []forwardingCase {
+	clientSupplied := [][2]string{{"X-Real-Ip", "198.51.100.9"}, {"X-Forwarded-Port", "8443"}, {"Via", "1.1 edge"}}
+	base := []forwardingCase{
+		{name: "host v4", host: "127.0.0.1:18719", direct: true},
+		{name: "host localhost", host: "localhost:18719", direct: true},
+		{name: "host upper case", host: "LOCALHOST", direct: true},
+		{name: "host v6", host: "[::1]:18719", direct: true},
+		{name: "host v6 no port", host: "[::1]", direct: true},
+		{name: "host 127/8", host: "127.9.9.9", direct: true},
+		{name: "host mapped", host: "[::ffff:127.0.0.1]:80", direct: true},
+		{name: "peer v6", remote: "[::1]:4242", host: "localhost", direct: true},
+		{name: "peer mapped", remote: "[::ffff:127.0.0.1]:4242", host: "localhost", direct: true},
+		{name: "peer 127/8", remote: "127.8.8.8:4242", host: "localhost", direct: true},
+		{name: "host foreign", host: "example.com"},
+		{name: "host look-alike name", host: "localhost.evil.com"},
+		{name: "host look-alike ip", host: "127.0.0.1.evil.com"},
+		{name: "host trailing dot", host: "localhost."},
+		{name: "host unspecified", host: "0.0.0.0"},
+		{name: "host docker", host: "host.docker.internal:18719"},
+		{name: "host bad port", host: "localhost:evil"},
+		{name: "host empty port", host: "localhost:"},
+		{name: "host two ports", host: "localhost:80:80"},
+		{name: "host bracketed name", host: "[localhost]:80"},
+		{name: "host bracketed v4", host: "[127.0.0.1]:80"},
+		{name: "host bare v6", host: "::1"},
+		{name: "host zone", host: "[::1%lo0]:80"},
+		{name: "host zone no port", host: "[::1%lo0]"},
+		{name: "host short v4", host: "127.1"},
+		{name: "host empty", host: ""},
+		{name: "peer remote", remote: "203.0.113.7:4242", host: "localhost"},
+		{name: "peer mapped remote", remote: "[::ffff:203.0.113.7]:4242", host: "localhost"},
+		{name: "peer unparseable", remote: "garbage", host: "localhost"},
+		{name: "peer unix style", remote: "@", host: "localhost"},
+		{name: "peer remote keeps headers", remote: "203.0.113.7:4242", host: "localhost", header: clientSupplied},
+		{name: "peer unparseable keeps headers", remote: "garbage", host: "localhost", header: clientSupplied},
+	}
+	evidence := []string{
+		"Forwarded", "X-Real-Ip", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
+		"X-Forwarded-Port", "X-Forwarded-Prefix", "X-Forwarded-Server", "Tailscale-User-Login",
+		"Tailscale-Funnel-Request", "Via", "Cf-Connecting-Ip", "True-Client-Ip",
+	}
+	cases := make([]forwardingCase, 0, len(base)+3*len(evidence))
+	cases = append(cases, base...)
+	for _, h := range evidence {
+		cases = append(cases,
+			forwardingCase{name: "evidence " + h, host: "localhost", header: [][2]string{{h, "198.51.100.9"}}},
+			forwardingCase{name: "empty " + h, host: "localhost", header: [][2]string{{h, ""}}},
+			forwardingCase{name: "smuggled " + h, host: "localhost", header: [][2]string{{"Connection", h}, {h, "198.51.100.9"}}},
+		)
+	}
+	return cases
+}
+
+// sendThroughProxy sends one request for c through front, as a WebSocket upgrade
+// when upgrade is set.
+func sendThroughProxy(t *testing.T, front *httptest.Server, c forwardingCase, upgrade bool) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, front.URL+"/x", http.NoBody)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Host = c.host
+	for _, kv := range c.header {
+		req.Header[kv[0]] = append(req.Header[kv[0]], kv[1])
+	}
+	want := http.StatusNoContent
+	if upgrade {
+		req.Header["Connection"] = append(req.Header["Connection"], "Upgrade")
+		req.Header.Set("Upgrade", "websocket")
+		want = http.StatusSwitchingProtocols
+	}
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("round trip: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != want {
+		t.Fatalf("status: got %d want %d", resp.StatusCode, want)
+	}
+}
+
+// assertRemotePeer checks a request whose peer is not loopback: X-Forwarded-For
+// names that peer, and is absent when the peer address does not parse, and the
+// other headers the client sent arrive untouched.
+func assertRemotePeer(t *testing.T, c forwardingCase, seen http.Header) {
+	t.Helper()
+	var want []string
+	if ip, _, err := net.SplitHostPort(c.remote); err == nil {
+		want = []string{ip}
+	}
+	if v := seen.Values("X-Forwarded-For"); !slices.Equal(v, want) {
+		t.Fatalf("X-Forwarded-For: got %v want %v", v, want)
+	}
+	for _, kv := range c.header {
+		if v := seen.Values(kv[0]); !slices.Equal(v, []string{kv[1]}) {
+			t.Fatalf("non-loopback peer: %s: got %v want [%s]", kv[0], v, kv[1])
+		}
+	}
+}
+
+// assertForwarding checks what the backend saw against c.
+func assertForwarding(t *testing.T, c forwardingCase, seen http.Header) {
+	t.Helper()
+	fwd := forwardingHeaders(seen)
+	if c.direct {
+		if len(fwd) != 0 {
+			t.Fatalf("direct-local request carried %v", fwd)
+		}
+		return
+	}
+	if len(seen.Values("X-Forwarded-Host")) == 0 {
+		t.Fatalf("proxied request carried no rebuilt X-Forwarded-* headers: %v", fwd)
+	}
+	if c.remote != "" {
+		assertRemotePeer(t, c, seen)
+		return
+	}
+	for _, n := range []string{"X-Real-Ip", "X-Forwarded-Port", "X-Forwarded-Prefix", "X-Forwarded-Server"} {
+		if _, ok := seen[n]; ok {
+			t.Fatalf("loopback fallback kept client-supplied %s", n)
+		}
+	}
+	if v := seen.Values("X-Forwarded-For"); len(v) != 1 || v[0] != "127.0.0.1" {
+		t.Fatalf("X-Forwarded-For: got %v want [127.0.0.1]", v)
+	}
+}
+
+// TestProxy_ForwardingHeaders asserts which requests reach the backend as
+// direct-local and which carry rebuilt forwarding headers, for plain HTTP and
+// for WebSocket upgrades.
+func TestProxy_ForwardingHeaders(t *testing.T) {
+	t.Parallel()
+	for _, c := range forwardingCases() {
+		for _, upgrade := range []bool{false, true} {
+			t.Run(c.name+" upgrade="+strconv.FormatBool(upgrade), func(t *testing.T) {
+				t.Parallel()
+				front, got := startRecordingProxy(t, c)
+				sendThroughProxy(t, front, c, upgrade)
+				assertForwarding(t, c, <-got)
+			})
+		}
 	}
 }
