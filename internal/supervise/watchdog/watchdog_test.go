@@ -190,6 +190,21 @@ func waitForLinesEmpty(t *testing.T, w *Watchdog, d time.Duration) {
 	t.Fatalf("timed out waiting for w.lines to drain; %d remaining", len(w.lines))
 }
 
+// waitForCount waits until count reaches want. An empty line channel only
+// shows that the last line was received, not that its alert or log record
+// has been written, so tests wait for the outcome itself. Callers still
+// assert the exact count afterwards, which catches any excess.
+func waitForCount(t *testing.T, what string, want int, count func() int) {
+	t.Helper()
+	deadline := time.Now().Add(expectedAlertWait)
+	for count() < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %d %s; have %d", want, what, count())
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func startRun(t *testing.T, w *Watchdog) (cancel context.CancelFunc, done <-chan struct{}) {
 	t.Helper()
 	ctx, c := context.WithCancel(context.Background())
@@ -669,9 +684,7 @@ func TestWatchdog_RateLimitBlocksExcess(t *testing.T) {
 	for range 5 {
 		wd.Ingest(line)
 	}
-	waitForLinesEmpty(t, wd, time.Second)
-	// Brief settle to ensure WARN log entries land.
-	time.Sleep(20 * time.Millisecond)
+	waitForCount(t, "WARN entries", 4, func() int { return len(handler.warnRecords()) })
 
 	got := drainAlerts(alerts)
 	if len(got) != 1 {
@@ -722,18 +735,15 @@ func TestWatchdog_BucketRefillsAfterInterval(t *testing.T) {
 	defer func() { cancel(); <-done }()
 
 	wd.Ingest([]byte("401 one"))
-	waitForLinesEmpty(t, wd, time.Second)
-	time.Sleep(10 * time.Millisecond)
+	waitForCount(t, "alerts", 1, func() int { return len(alerts) })
 
 	clock.Advance(time.Second)
 	wd.Ingest([]byte("401 two"))
-	waitForLinesEmpty(t, wd, time.Second)
-	time.Sleep(10 * time.Millisecond)
+	waitForCount(t, "WARN entries", 1, func() int { return len(handler.warnRecords()) })
 
 	clock.Advance(10*time.Minute + time.Second)
 	wd.Ingest([]byte("401 three"))
-	waitForLinesEmpty(t, wd, time.Second)
-	time.Sleep(10 * time.Millisecond)
+	waitForCount(t, "alerts", 2, func() int { return len(alerts) })
 
 	alertsGot := drainAlerts(alerts)
 	if len(alertsGot) != 2 {
@@ -765,12 +775,10 @@ func TestWatchdog_PerPatternBudgetIsolation(t *testing.T) {
 
 	wd.Ingest([]byte("alpha first"))
 	wd.Ingest([]byte("alpha second"))
-	waitForLinesEmpty(t, wd, time.Second)
-	time.Sleep(10 * time.Millisecond)
+	waitForCount(t, "WARN entries", 1, func() int { return len(handler.warnRecords()) })
 
 	wd.Ingest([]byte("beta only"))
-	waitForLinesEmpty(t, wd, time.Second)
-	time.Sleep(10 * time.Millisecond)
+	waitForCount(t, "alerts", 2, func() int { return len(alerts) })
 
 	evs := drainAlerts(alerts)
 	if len(evs) != 2 {
@@ -892,8 +900,7 @@ func TestWatchdog_AlertOutputSaturatedDropsWARN(t *testing.T) {
 	for range 3 {
 		wd.Ingest(line)
 	}
-	waitForLinesEmpty(t, wd, time.Second)
-	time.Sleep(30 * time.Millisecond)
+	waitForCount(t, "WARN entries", 3, func() int { return len(handler.warnRecords()) })
 
 	warns := handler.warnRecords()
 	if len(warns) != 3 {
