@@ -6,7 +6,8 @@
 // Exit78 constant, never the raw literal), and the silent refill
 // path (post-running). It also implements the lineSplittingWriter that
 // fans bytes to both the operator stderr sink AND the Watchdog hook
-// WITHOUT opening a second drain on Child.Stderr.
+// WITHOUT opening a second drain on Child.Stderr, and the reopen loop that
+// answers ChildLogReopenSignal.
 
 package supervise
 
@@ -363,20 +364,21 @@ func (l *Lifecycle) startChild(ctx context.Context, secrets secretSet) error {
 //   - StdoutPath / StderrPath set → open file (append mode, 0600). Operators
 //     get a stable on-disk view of child output independent of the
 //     supervisor's own stdout, which is useful when the supervisor itself is
-//     logged elsewhere (e.g. launchd StandardOutPath).
+//     logged elsewhere (e.g. launchd StandardOutPath). The file is tracked in
+//     l.childLogs so ChildLogReopenSignal can reopen it after a rotation.
 //   - Empty → inherit the supervisor process's stdout/stderr. This is the
 //     "do something useful by default" choice: under launchd that surfaces
 //     in the supervisor's StandardOutPath / StandardErrorPath rather than
-//     vanishing into io.Discard.
+//     vanishing into io.Discard. Those handles are not reopened.
 //
 // Either way the stderr stream still feeds the watchdog line splitter so
 // pattern-based alerts continue to fire.
 func (l *Lifecycle) openChildSinks() (io.Writer, io.Closer, io.Writer, io.Closer, error) {
-	stdoutSink, stdoutCloser, err := openChildSink(l.config.Child.StdoutPath, os.Stdout)
+	stdoutSink, stdoutCloser, err := openChildSink(&l.childLogs, l.config.Child.StdoutPath, os.Stdout)
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("supervise: child stdout sink: %w", err)
 	}
-	stderrSink, stderrCloser, err := openChildSink(l.config.Child.StderrPath, os.Stderr)
+	stderrSink, stderrCloser, err := openChildSink(&l.childLogs, l.config.Child.StderrPath, os.Stderr)
 	if err != nil {
 		closeIfNotNil(stdoutCloser)
 		return nil, nil, nil, nil, fmt.Errorf("supervise: child stderr sink: %w", err)
@@ -396,15 +398,16 @@ func closeIfNotNil(c io.Closer) {
 
 // openChildSink returns the io.Writer to use as a child stdout/stderr sink
 // plus an optional io.Closer the caller must close once the child exits.
-// When path is non-empty the file is opened in append mode with mode 0600;
-// the closer is the *os.File. When path is empty the supplied fallback
+// When path is non-empty the file is opened in append mode with mode 0600
+// and added to logs; the writer and closer are the same *childLogFile, and
+// closing it removes it from logs. When path is empty the supplied fallback
 // (typically os.Stdout / os.Stderr) is used as-is with no closer — the
 // process owns those handles.
-func openChildSink(path string, fallback *os.File) (io.Writer, io.Closer, error) {
+func openChildSink(logs *childLogSet, path string, fallback *os.File) (io.Writer, io.Closer, error) {
 	if path == "" {
 		return fallback, nil, nil
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600) //nolint:gosec // path is operator-configured and validated upstream
+	f, err := logs.open(path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -433,6 +436,46 @@ func (l *Lifecycle) childWaitLoop(ctx context.Context, child *Child, stdoutClose
 	case <-ctx.Done():
 		return
 	case l.childExitCh <- exit:
+	}
+}
+
+// reopenChildLogsLoop is owned by Lifecycle.wg. It reopens the child log
+// files each time a signal arrives on sigCh, until ctx is done. The signal
+// is handled here and never forwarded to the child. Top-frame recover per
+// Constitution IX.
+func (l *Lifecycle) reopenChildLogsLoop(ctx context.Context, sigCh <-chan os.Signal) {
+	defer l.wg.Done()
+	defer func() {
+		if r := recover(); r != nil {
+			l.deps.Logger.Error("supervise: reopenChildLogsLoop panic", slog.Any("recover", r))
+		}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sigCh:
+			l.reopenChildLogs()
+		}
+	}
+}
+
+// reopenChildLogs reopens every open stdout_path / stderr_path file and logs
+// the outcome per file. A file whose reopen fails keeps its previous
+// descriptor, so the child's output is still written, to the old file.
+func (l *Lifecycle) reopenChildLogs() {
+	results := l.childLogs.reopenAll()
+	if len(results) == 0 {
+		l.deps.Logger.Info("supervise: child log reopen requested; no child log files are open")
+		return
+	}
+	for _, r := range results {
+		if r.err != nil {
+			l.deps.Logger.Warn("supervise: child log reopen failed; still writing to the previous file",
+				slog.String("path", r.path), slog.Any("err", r.err))
+			continue
+		}
+		l.deps.Logger.Info("supervise: child log reopened", slog.String("path", r.path))
 	}
 }
 

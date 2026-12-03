@@ -17,6 +17,8 @@
 //                                       refreshVerb / renewVerb / ctx.Done
 //   4. childWaitLoop     (lifecycle_child.go) — invokes Child.Wait
 //   5. claimRefreshLoop  (lifecycle_refresh.go) — performs the refresh /claim
+//   6. reopenChildLogsLoop (lifecycle_child.go) — reopens child log files on
+//                                       Deps.ReopenSignal; only when it is set
 
 package supervise
 
@@ -26,6 +28,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
+	"os/signal"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -104,6 +108,10 @@ type Deps struct {
 	Alerts Alerts
 	// Watchdog observes child stderr lines. nil → no-op default discards.
 	Watchdog Watchdog
+	// ReopenSignal, when non-nil, makes Run reopen the child's stdout_path /
+	// stderr_path files each time the process receives this signal (see
+	// ChildLogReopenSignal). nil → the signal is not handled.
+	ReopenSignal os.Signal
 
 	// TailscaleProbe returns nil when at least one Tailscale interface is
 	// present on the host, else a typed error. nil → default impl wired by
@@ -297,6 +305,11 @@ type Lifecycle struct {
 	childMu      sync.Mutex
 	child        *Child
 	childStarted time.Time
+
+	// childLogs holds the open stdout_path / stderr_path files of the
+	// running child (and of a reload candidate while a swap is in flight),
+	// so reopenChildLogs can reach them. Zero value is ready to use.
+	childLogs childLogSet
 
 	// sessionExp tracks the orchestrator's view of the issued JWT expiry.
 	sessionMu  sync.Mutex
@@ -519,6 +532,17 @@ func (l *Lifecycle) run(parentCtx context.Context) error {
 	// Claim refresh loop — handles refresher tick → fresh /claim.
 	l.wg.Add(1)
 	go l.claimRefreshLoop(ctx)
+
+	// Child log reopen — registered before boot opens the child's log
+	// files, so a rotation that lands while the child starts is not
+	// ignored. signal.Stop runs after runShutdown has waited for the loop.
+	if l.deps.ReopenSignal != nil {
+		reopenCh := make(chan os.Signal, 1)
+		signal.Notify(reopenCh, l.deps.ReopenSignal)
+		defer signal.Stop(reopenCh)
+		l.wg.Add(1)
+		go l.reopenChildLogsLoop(ctx, reopenCh)
+	}
 
 	// Boot path: probes + /claim + initial refill + validators + child start.
 	if err := l.boot(ctx); err != nil {

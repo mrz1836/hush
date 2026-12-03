@@ -183,6 +183,7 @@ func runLifecycle(rootCtx context.Context, cfg *superviseconfig.Supervisor, pidf
 		Validators:      buildSuperviseValidators(cfg),
 		Alerts:          loggingAlerts{logger: logger},
 		Watchdog:        startSuperviseWatchdog(rootCtx, cfg, logger, loggingAlerts{logger: logger}),
+		ReopenSignal:    supervise.ChildLogReopenSignal,
 		NowFn:           time.Now,
 		NonceFn:         defaultNonceFn,
 		RequestIDFn:     defaultRequestIDFn,

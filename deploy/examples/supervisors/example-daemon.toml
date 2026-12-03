@@ -42,6 +42,8 @@ working_dir = "/tmp"                                          # Working director
 env_passthrough = ["PATH", "HOME", "SHELL"]                   # Non-secret env vars to inherit into the child - NEVER list secret names here, those flow through scope above. Default: [].
 restart_on_clean_exit = true                                  # Whether to restart the child after a clean exit (code 0). Default: true.
 restart_on_exit_78 = false                                    # Whether to restart on exit code 78 (EX_CONFIG = stale credentials) - keep false; flipping causes silent stale-cred loops. Default: false.
+# stdout_path = "~/Library/Logs/example-daemon.log"           # File for the child's stdout (append, mode 0600; expands ~/). SIGUSR1 to the supervisor reopens it after log rotation - see docs/DAEMONS.md. Default: absent (the supervisor's own stdout).
+# stderr_path = "~/Library/Logs/example-daemon.err.log"       # File for the child's stderr - same rules as stdout_path; the watchdog still sees every line. Default: absent (the supervisor's own stderr).
 
 [discord]
 daemon_label = "Example Daemon"                               # Nicer label shown in Discord DMs and alerts - replace with whatever you want to see in your phone. Default: empty (falls back to name).

@@ -456,6 +456,74 @@ distinct supervisor; the old host's pidfile/socket can be removed.
 4. Restart the supervisor (`launchctl kickstart` / `systemctl restart`).
 5. Approver approves the fresh `[DAEMON]` claim with the expanded scope.
 
+### Rotating child log files
+
+With `[child] stdout_path` / `stderr_path` set, the supervisor holds the
+log files open, not the child: the child writes into pipes and the
+supervisor copies its output into the files. A rotator that renames the
+file (newsyslog, or logrotate without `copytruncate`) therefore leaves the
+supervisor writing to the renamed file until it is told to reopen. The
+file at the configured path stays empty in the meantime.
+
+Send `SIGUSR1` to the supervisor, the pid in its `pid_file`, after each
+rotation. The supervisor then:
+
+- reopens every configured path, creating a missing file with mode `0600`,
+  and writes the child's output from then on to the new file;
+- logs `supervise: child log reopened` with the path, once per file;
+- does not restart the child and does not forward the signal to it.
+
+If a path cannot be opened, the supervisor logs
+`supervise: child log reopen failed; still writing to the previous file`
+and keeps writing to the old file. The next `SIGUSR1` tries again.
+
+Why `SIGUSR1` and not `SIGHUP`: `hush serve` uses `SIGHUP` to reload the
+vault, and a Go program exits on a `SIGHUP` it does not handle. A
+supervisor built before this feature ignores `SIGUSR1`, so a rotation
+config that sends it is harmless on an older binary; there the output
+stays in the renamed file until the next restart, as before.
+
+**macOS newsyslog** (`newsyslog.conf(5)`): name the `pid_file`, give the
+signal as a number (`SIGUSR1` is 30 on macOS), and leave out the `N` flag.
+`B` keeps newsyslog's "logfile turned over" line out of the new file; `Z`
+compresses the rotated copy, which newsyslog does a few seconds after the
+signal, once the supervisor has moved to the new file.
+
+```text
+# logfilename                            [owner:group] mode count size  when flags [/pid_file]                                                  [sig_num]
+/Users/you/Library/Logs/daemon.log       you:staff     600  7     10240 *    BZ    /Users/you/Library/Caches/hush/supervise-example-daemon.pid 30
+/Users/you/Library/Logs/daemon.err.log   you:staff     600  7     10240 *    BZ    /Users/you/Library/Caches/hush/supervise-example-daemon.pid 30
+```
+
+Run newsyslog as the user that runs the supervisor, so the signal is
+allowed (`newsyslog -r` when not root). `newsyslog -r -F -f <conf>` forces
+a rotation for testing. Keep `N` on any line whose file the supervisor does
+not hold: without a `pid_file` and without `N`, newsyslog signals syslogd.
+
+**Linux logrotate** (`SIGUSR1` is 10 on Linux; `kill -USR1` avoids the
+number):
+
+```text
+/home/you/.local/state/daemon/*.log {
+    size 10M
+    rotate 7
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0600 you you
+    sharedscripts
+    postrotate
+        kill -USR1 "$(cat /run/user/1000/hush/supervise-example-daemon.pid)" 2>/dev/null || true
+    endscript
+}
+```
+
+Child output that is not routed to a file goes to the supervisor's own
+stdout and stderr. Under launchd or systemd those are files the service
+manager opened, and the supervisor cannot reopen them. Set `stdout_path` /
+`stderr_path` when the child's output needs rotation.
+
 ---
 
 ## 9. Cross-references

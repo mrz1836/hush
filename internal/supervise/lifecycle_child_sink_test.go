@@ -15,7 +15,7 @@ import (
 
 func TestOpenChildSink_EmptyPathReturnsFallback(t *testing.T) {
 	t.Parallel()
-	w, closer, err := openChildSink("", os.Stderr)
+	w, closer, err := openChildSink(&childLogSet{}, "", os.Stderr)
 	require.NoError(t, err)
 	assert.Nil(t, closer, "no closer expected when path is empty — process owns the fallback handle")
 	assert.Same(t, os.Stderr, w, "writer should be the fallback verbatim")
@@ -25,7 +25,7 @@ func TestOpenChildSink_AppendsToExistingFile(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "child.log")
 	require.NoError(t, os.WriteFile(path, []byte("seed\n"), 0o600))
-	w, closer, err := openChildSink(path, os.Stderr)
+	w, closer, err := openChildSink(&childLogSet{}, path, os.Stderr)
 	require.NoError(t, err)
 	require.NotNil(t, closer)
 	t.Cleanup(func() { _ = closer.Close() })
@@ -41,7 +41,7 @@ func TestOpenChildSink_AppendsToExistingFile(t *testing.T) {
 func TestOpenChildSink_CreatesMissingFileWith0600(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "child-new.log")
-	w, closer, err := openChildSink(path, os.Stderr)
+	w, closer, err := openChildSink(&childLogSet{}, path, os.Stderr)
 	require.NoError(t, err)
 	require.NotNil(t, closer)
 	t.Cleanup(func() { _ = closer.Close() })
@@ -62,7 +62,7 @@ func TestOpenChildSink_UnopenablePathReturnsError(t *testing.T) {
 	t.Parallel()
 	// A path inside a non-existent directory cannot be created.
 	bad := filepath.Join(t.TempDir(), "missing-dir", "child.log")
-	w, closer, err := openChildSink(bad, os.Stderr)
+	w, closer, err := openChildSink(&childLogSet{}, bad, os.Stderr)
 	require.Error(t, err)
 	assert.Nil(t, w)
 	assert.Nil(t, closer)

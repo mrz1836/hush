@@ -449,6 +449,12 @@ Built-in validators (`anthropic`, `anthropic-oauth`, `openai`, `google-ai`,
 fail loudly instead of breaking your daemon at 3am. Full guide in
 [`docs/DAEMONS.md`](docs/DAEMONS.md).
 
+To keep the child's output in log files of its own, set `stdout_path` and
+`stderr_path` under `[child]`. After a log rotator renames them, send
+`SIGUSR1` to the supervisor (the pid in `pid_file`): it reopens both paths
+without restarting the child. The newsyslog and logrotate setup is in
+[`docs/DAEMONS.md`](docs/DAEMONS.md#rotating-child-log-files).
+
 <br/>
 
 > 📖 **More?** [`docs/OPERATIONS.md`](docs/OPERATIONS.md) covers Keychain

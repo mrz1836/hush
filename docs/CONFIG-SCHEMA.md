@@ -592,6 +592,21 @@ Required fields:
   - rules:
     - should remain false; exit 78 means await approval / refresh
 
+Optional fields:
+
+- `stdout_path` / `stderr_path`
+  - type: string (file path; `~/` expands)
+  - default: absent → the child's output goes to the supervisor's own
+    stdout / stderr
+  - purpose:
+    - write the child's stdout / stderr to a file of its own, opened in
+      append mode and created with mode `0600`
+  - rules:
+    - the stderr stream still feeds the `[watchdog]` patterns
+    - `SIGUSR1` to the supervisor reopens both files at their configured
+      paths without restarting the child, for use after log rotation —
+      see [DAEMONS.md § Rotating child log files](DAEMONS.md#rotating-child-log-files)
+
 ### `[child.readiness]`
 
 Optional. Present iff the supervisor should HTTP-probe the child before
