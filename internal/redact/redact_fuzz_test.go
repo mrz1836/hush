@@ -49,6 +49,10 @@ func FuzzCommandPreview(f *testing.F) {
 		"echo eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9LongRestOfTokenHerePastFiftyChars",
 		strings.Repeat("a", maxInputLen+512),
 		strings.Repeat("xoxb-aaaaaaaaaa!", 600), // slack-growth past the cap
+		// Discord bot token and Google API key shapes, built at runtime
+		// so no token-like literal sits in the source.
+		"Authorization: Bot M" + strings.Repeat("T", 25) + ".GabcDE." + strings.Repeat("x", 38),
+		"--api-key AIza" + strings.Repeat("B", 35),
 	}
 	for _, s := range seeds {
 		f.Add(s)
