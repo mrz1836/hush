@@ -391,7 +391,7 @@ func TestRequest_FlagSetMatchesContract(t *testing.T) {
 	want := map[string]bool{
 		flagReqServer: true, flagReqScope: true, flagReqReason: true, flagReqTTL: true,
 		flagReqMaxUses: true, flagReqMachineIndex: true, flagReqClientKeyFile: true,
-		flagReqExec: true, flagReqFormat: true,
+		flagReqExec: true, flagReqFormat: true, flagReqScan: true,
 		// PR 4: agent-context flags (optional metadata for the human approver).
 		flagReqAgentIdentity:  true,
 		flagReqAgentModel:     true,
@@ -1593,7 +1593,7 @@ func TestRequest_RequiresExecOrFormat_NoNetwork(t *testing.T) {
 	if got := atomic.LoadInt32(&h.calls); got != 0 {
 		t.Errorf("handler calls=%d want 0", got)
 	}
-	want := "hush: request: must specify --exec or --format eval\n"
+	want := "hush: request: must specify --exec, --format eval or --scan\n"
 	if stderrBuf.String() != want {
 		t.Errorf("stderr=%q want %q", stderrBuf.String(), want)
 	}

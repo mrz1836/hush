@@ -1,13 +1,16 @@
 // Package cli — `hush request` subcommand: interactive secret fetch.
 //
 // Mounts on the cobra root via newRequestCmd() (no new
-// exported package-level symbols). Two delivery modes:
+// exported package-level symbols). Three delivery modes:
 //   - --exec <program>: run a child with the requested secrets in its
 //     environment; child exit code becomes the parent's exit code.
 //   - --format eval:    print one `export NAME='value'` line per scope to
 //     stdout PLUS a locked stderr WARNING per docs/SECURITY.md §6.
+//   - --scan <path>:    search the paths for plaintext copies of the
+//     requested secrets and print matching file paths only (TTY only;
+//     see request_scan.go).
 //
-// The two are mutually exclusive at the input-validation layer; neither
+// They are mutually exclusive at the input-validation layer; none
 // → ExitInputErr before any keychain or network call.
 package cli
 
@@ -71,6 +74,7 @@ const (
 	flagReqMachineIndex   = "machine-index"
 	flagReqExec           = "exec"
 	flagReqFormat         = "format"
+	flagReqScan           = "scan"
 	flagReqClientKeyFile  = "client-key-file"
 	flagReqAgentIdentity  = "agent"
 	flagReqAgentModel     = "model"
@@ -127,6 +131,7 @@ type requestFlags struct {
 	clientKeyFile string
 	execProgram   string
 	formatMode    string
+	scanRoots     []string
 	childArgs     []string
 
 	// Agent-context fields. All optional; populated from --agent /
@@ -141,8 +146,11 @@ type requestFlags struct {
 }
 
 // modeOf reports which delivery mode the validated flags select. One
-// of "exec", "eval".
+// of "exec", "eval", "scan".
 func (f requestFlags) modeOf() string {
+	if len(f.scanRoots) > 0 {
+		return modeScan
+	}
 	if f.execProgram != "" {
 		return "exec"
 	}
@@ -248,6 +256,9 @@ type requestDeps struct {
 	looker       func(string) (string, error)
 	runner       func(*exec.Cmd) error
 	signalCtx    func(parent context.Context, sigs ...os.Signal) (context.Context, context.CancelFunc)
+	// stdinIsTTY reports whether stdin is an interactive terminal.
+	// --scan refuses to run without one; a nil func counts as "no".
+	stdinIsTTY func() bool
 }
 
 // productionRequestDeps returns the locked production wiring.
@@ -268,6 +279,7 @@ func productionRequestDeps() (requestDeps, error) {
 		looker:       exec.LookPath,
 		runner:       func(cmd *exec.Cmd) error { return cmd.Run() },
 		signalCtx:    signal.NotifyContext,
+		stdinIsTTY:   func() bool { return isTerminalFn(os.Stdin.Fd()) },
 	}, nil
 }
 
@@ -275,7 +287,7 @@ func productionRequestDeps() (requestDeps, error) {
 func newRequestCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "request",
-		Short: "Sign and submit an interactive secret claim; deliver via --exec or --format eval",
+		Short: "Sign and submit an interactive secret claim; deliver via --exec, --format eval or --scan",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := outputFromCmd(cmd)
 			flags, err := parseAndValidateFlags(cmd, args)
@@ -300,6 +312,9 @@ func newRequestCmd() *cobra.Command {
 	cmd.Flags().String(flagReqClientKeyFile, "", "Optional 0600 smoke-test client key file used when macOS Keychain reads are unavailable")
 	cmd.Flags().String(flagReqExec, "", "Program to exec with secrets injected as env vars (mutually exclusive with --format)")
 	cmd.Flags().String(flagReqFormat, "", "Delivery format; only literal value `eval` accepted (mutually exclusive with --exec)")
+	cmd.Flags().StringArray(flagReqScan, nil,
+		"Search this path for plaintext copies of the requested secrets and print matching file paths only "+
+			"(repeatable; interactive terminal only; mutually exclusive with --exec and --format)")
 
 	// Agent-context flags (optional). Each falls back to its
 	// HUSH_AGENT_* env var so AI runtimes can set them once per
@@ -321,7 +336,11 @@ func emitValidationStderr(stderr *Stream, err error) {
 	case errors.Is(err, errMissingFlag):
 		_ = stderr.WriteText("hush: request: missing required flag(s): %s", strings.TrimPrefix(err.Error(), errMissingFlag.Error()+": "))
 	case errors.Is(err, errMissingExecOrFormat):
-		_ = stderr.WriteText("hush: request: must specify --exec or --format eval")
+		_ = stderr.WriteText("hush: request: must specify --exec, --format eval or --scan")
+	case errors.Is(err, errScanWithOtherMode):
+		_ = stderr.WriteText("hush: request: --scan cannot be combined with --exec or --format eval")
+	case errors.Is(err, errScanEmptyPath):
+		_ = stderr.WriteText("hush: request: --scan needs a path")
 	case errors.Is(err, errExecAndFormatBothSet):
 		_ = stderr.WriteText("hush: request: --exec and --format eval are mutually exclusive")
 	case errors.Is(err, errFormatNotEval):
@@ -334,7 +353,7 @@ func emitValidationStderr(stderr *Stream, err error) {
 // parseAndValidateFlags is a pure-function validator (no I/O on any
 // path) — this property is locked by tests T075–T079.
 //
-//nolint:gocognit,gocyclo // sequential per-flag pull + mutual-exclusion switch
+//nolint:gocognit // sequential per-flag pull + delivery-mode validation
 func parseAndValidateFlags(cmd *cobra.Command, args []string) (requestFlags, error) {
 	server, _ := cmd.Flags().GetString(flagReqServer)
 	scopeRaw, _ := cmd.Flags().GetStringSlice(flagReqScope)
@@ -347,6 +366,7 @@ func parseAndValidateFlags(cmd *cobra.Command, args []string) (requestFlags, err
 	clientKeyFile, _ := cmd.Flags().GetString(flagReqClientKeyFile)
 	execProgram, _ := cmd.Flags().GetString(flagReqExec)
 	formatMode, _ := cmd.Flags().GetString(flagReqFormat)
+	scanRoots, _ := cmd.Flags().GetStringArray(flagReqScan)
 
 	// Cobra's StringSlice may yield comma-joined entries; split fully.
 	scope := make([]string, 0, len(scopeRaw))
@@ -381,6 +401,7 @@ func parseAndValidateFlags(cmd *cobra.Command, args []string) (requestFlags, err
 		clientKeyFile:  strings.TrimSpace(clientKeyFile),
 		execProgram:    execProgram,
 		formatMode:     formatMode,
+		scanRoots:      scanRoots,
 		agentIdentity:  strings.TrimSpace(agentIdentity),
 		agentModel:     strings.TrimSpace(agentModel),
 		toolName:       strings.TrimSpace(toolName),
@@ -392,15 +413,10 @@ func parseAndValidateFlags(cmd *cobra.Command, args []string) (requestFlags, err
 		return flags, fmt.Errorf("%w: %s", errMissingFlag, strings.Join(missing, ", "))
 	}
 
-	// Mutual exclusion comes first — neither vs both. No I/O on any
-	// failure path.
-	switch {
-	case execProgram == "" && formatMode == "":
-		return flags, errMissingExecOrFormat
-	case execProgram != "" && formatMode != "":
-		return flags, errExecAndFormatBothSet
-	case formatMode != "" && formatMode != formatModeEval:
-		return flags, errFormatNotEval
+	// Mutual exclusion comes first — none vs more than one. No I/O on
+	// any failure path.
+	if err := validateDeliveryMode(execProgram, formatMode, scanRoots); err != nil {
+		return flags, err
 	}
 
 	if maxUses < len(scope) {
@@ -462,6 +478,16 @@ func runRequest(parentCtx context.Context, stdout, stderr *Stream, deps requestD
 		if _, err := preflightExecProgram(deps, flags.execProgram, stderr); err != nil {
 			return err
 		}
+	}
+	// Same rule for --scan: refuse a non-interactive terminal or a
+	// missing path before any approval is spent.
+	if flags.modeOf() == modeScan {
+		roots, err := preflightScan(deps, stdout, stderr, flags.scanRoots)
+		if err != nil {
+			return err
+		}
+		flags = withScanClaimDefaults(flags)
+		flags.scanRoots = roots
 	}
 
 	// 1. Client signing key.
@@ -530,6 +556,11 @@ func runRequest(parentCtx context.Context, stdout, stderr *Stream, deps requestD
 		return runChild(parentCtx, deps, flags.execProgram, flags.childArgs, env, stderr)
 	case formatModeEval:
 		return writeEvalExports(stdout, stderr, flags.scope, secrets)
+	case modeScan:
+		// Bounded by the signal context, not the approval TTL: the
+		// values are already in memory and a long scan must stay
+		// interruptible with Ctrl-C.
+		return runScan(sigCtx, stdout, stderr, flags.scope, flags.scanRoots, secrets)
 	default:
 		return errMissingExecOrFormat
 	}
