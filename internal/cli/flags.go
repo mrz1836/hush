@@ -47,9 +47,9 @@ func readGlobalFlags(cmd *cobra.Command) globalFlags {
 }
 
 // defaultConfigPath returns the default --config value. Per
-// docs/CONFIG-SCHEMA, operators use ~/.hush/config.toml; the path is
-// expanded only when the loader runs (config.LoadServer handles
-// tilde expansion downstream).
+// docs/CONFIG-SCHEMA, operators use ~/.hush/config.toml. The value is
+// returned unexpanded and config.LoadServer opens its argument as-is,
+// so every caller must pass it through expandTilde before loading.
 func defaultConfigPath() string {
 	return "~/.hush/config.toml"
 }
