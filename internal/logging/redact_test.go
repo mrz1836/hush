@@ -354,3 +354,35 @@ func TestRedactString_Idempotent(t *testing.T) {
 			"RedactString must be idempotent for input: %q", s)
 	}
 }
+
+// Token-shaped values below are built at runtime so no token-like
+// literal sits in the source (and the line-pinned .gitleaksignore
+// entries above stay valid).
+
+func TestRedactString_DiscordBotToken(t *testing.T) {
+	tok := "M" + strings.Repeat("T", 25) + ".GabcDE." + strings.Repeat("x", 38)
+	got := logging.RedactString("discord login failed for token " + tok + " (401)")
+	require.NotContains(t, got, tok)
+	require.NotContains(t, got, strings.Repeat("x", 38))
+	require.Equal(t, "discord login failed for token [redacted] (401)", got)
+}
+
+func TestRedactString_GitHubFineGrainedPAT(t *testing.T) {
+	pat := "github_pat_" + strings.Repeat("A", 22) + "_" + strings.Repeat("b", 59)
+	got := logging.RedactString("GITHUB_TOKEN=" + pat)
+	require.NotContains(t, got, pat)
+	require.Equal(t, "GITHUB_TOKEN=[redacted]", got)
+}
+
+func TestRedactString_NewShapesIdempotentAndNarrow(t *testing.T) {
+	tok := "M" + strings.Repeat("T", 25) + ".GabcDE." + strings.Repeat("x", 38)
+	pat := "github_pat_" + strings.Repeat("A", 82)
+	once := logging.RedactString(tok + " " + pat)
+	require.Equal(t, once, logging.RedactString(once))
+	for _, in := range []string{
+		"tar czf release-v1.2.3.tar.gz dist/",
+		"kubectl get pods.metrics.k8s.io",
+	} {
+		require.Equal(t, in, logging.RedactString(in))
+	}
+}

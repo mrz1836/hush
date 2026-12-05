@@ -23,10 +23,15 @@ var rawPatterns = []string{ //nolint:gochecknoglobals // compile-time constant l
 	`sk-[A-Za-z0-9]{48}`,
 	// GitHub tokens (PAT, OAuth, user-to-server, server-to-server, refresh)
 	`gh[oupsr]_[A-Za-z0-9]+`,
+	// GitHub fine-grained personal access tokens
+	`github_pat_[A-Za-z0-9_]+`,
 	// AWS access key id (uppercase alnum, fixed length)
 	`AKIA[0-9A-Z]{16}`,
 	// Google API / Google AI keys (39 chars total, 35 after AIza)
 	`AIza[0-9A-Za-z_\-]{35}`,
+	// Discord bot tokens: three dot-separated base64url parts (bot id,
+	// timestamp, HMAC), e.g. 26.6.38. hush holds one for its own bot.
+	`\b[MNO][A-Za-z0-9_\-]{23,27}\.[A-Za-z0-9_\-]{6}\.[A-Za-z0-9_\-]{27,}`,
 	// Slack tokens (bot, user, app, refresh, cookie, legacy)
 	`xox[abcprs]-[0-9A-Za-z\-]+`,
 	`xapp-[0-9]+-[A-Z0-9]+-[0-9A-Za-z\-]+`,
