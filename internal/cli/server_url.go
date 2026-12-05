@@ -22,7 +22,14 @@ func newServerURLCmd() *cobra.Command {
 }
 
 func runServerURL(ctx context.Context, stdout, stderr *Stream, configPath string) error {
-	cfg, err := config.LoadServer(ctx, configPath)
+	// The default --config is the literal "~/.hush/config.toml";
+	// config.LoadServer opens its argument as-is, so expand first.
+	expanded, err := expandTilde(configPath)
+	if err != nil {
+		_ = stderr.WriteText("hush: server-url: load config %q: %v", configPath, err)
+		return fmt.Errorf("hush/cli: server-url: %w", err)
+	}
+	cfg, err := config.LoadServer(ctx, expanded)
 	if err != nil {
 		_ = stderr.WriteText("hush: server-url: load config %q: %v", configPath, err)
 		return fmt.Errorf("hush/cli: server-url: %w", err)
