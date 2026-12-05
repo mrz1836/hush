@@ -460,7 +460,28 @@ If anything else shows up, repeat the relevant section.
 
 Token shapes don't cover OAuth tokens, passwords or keys with no fixed
 prefix. To find every copy of a value you know, compare against the
-value itself without ever printing it:
+value itself without ever printing it.
+
+**With `hush request --scan`** (check that `hush request --help` lists
+`--scan`), hush does the comparison in memory. It fetches the values
+through the normal approval, compares file contents against them without
+writing them anywhere, and prints matching file paths only:
+
+```bash
+hush request --server <server-url> --machine-index <N> \
+  --scope <NAME>,<NAME> --max-uses <number-of-scopes> --ttl 5m \
+  --reason "scan for leftover copies" \
+  --scan ~ --scan <other-path>
+```
+
+Approve it on Discord like any other request (`hush server-url` prints
+the server URL from your config). Matching paths go to stdout. The
+summary on stderr lists every path the scan could not read, and every
+file over 256 MiB it did not read. The scan runs only in an interactive
+terminal, does not follow symbolic links inside the given paths, and
+skips values shorter than 8 bytes.
+
+**Without `--scan`**, use an owner-only temp file and `grep`:
 
 ```bash
 # 1. Owner-only temp file (mktemp creates it with mode 0600).
@@ -477,18 +498,20 @@ grep -rlF -f "$KNOWN" ~ 2>/dev/null
 rm -f "$KNOWN"; unset KNOWN
 ```
 
-Keep `-l`: without it, grep prints the matching lines. Add other roots
-(external volumes, synced folders, `/etc`) as needed.
+Keep `-l`: without it, grep prints the matching lines. With either
+method, add other roots (external volumes, synced folders, `/etc`) as
+needed.
 
-Limits of both searches:
+Limits of every search on this page:
 
 - **Literal copies only.** A value stored encoded (base64 inside a
   Docker config, for example) or inside a compressed archive won't
   match.
-- **Unreadable places are not clean.** `2>/dev/null` hides permission
-  errors. On macOS, a terminal without Full Disk Access can't read the
-  Trash or privacy-protected folders. Run each search once without
-  `2>/dev/null`: every error is a place it did not look.
+- **Unreadable places are not clean.** On macOS, a terminal without Full
+  Disk Access can't read the Trash or privacy-protected folders.
+  `hush request --scan` lists every such path in its summary. With
+  `grep`, `2>/dev/null` hides them, so run each search once without it:
+  every error is a place it did not look.
 - **Machine backups and snapshots** (Time Machine, filesystem
   snapshots, synced folders) keep their own copies. Only rotation
   reaches those.
