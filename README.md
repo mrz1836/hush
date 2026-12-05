@@ -242,6 +242,7 @@ Every hush subcommand at a glance — every entry below is real today.
 | `hush vault rekey` | Change the vault passphrase — rotates the root of trust (TTY-only) |
 | `hush vault enroll-yubikey` | Protect the vault with a YubiKey (password+YubiKey or YubiKey-only; TTY-only) |
 | `hush request --exec …` | One-shot interactive fetch + child exec |
+| `hush request --scan <path> …` | Find plaintext copies of vaulted secrets on this machine; prints file paths only (TTY-only) |
 | `hush supervise <config.toml>` | Long-running daemon with grace cache + validators |
 | `hush health` / `server-url` / `version` | Daily-driver helpers |
 | `hush revoke --jti …` | Kill an active session token |
@@ -399,6 +400,13 @@ environment — and **only there**. They are zeroed the moment the shell exits.
 > `--scope A --scope B` or `--scope A,B` works. `--max-uses` must be ≥ the
 > number of scopes (one fetch per scope per session). `--exec` names a
 > program, not a shell string — pass child arguments after `--`.
+
+> 🔎 **Find leftover copies.** After moving a secret into the vault, swap
+> `--exec zsh` for `--scan ~` (repeatable) to search for plaintext copies of
+> the approved values. The values never leave hush's locked memory; only
+> matching file paths are printed, plus every path that couldn't be read.
+> It runs in an interactive terminal only. See
+> [`docs/CLEAN-MACHINE.md`](docs/CLEAN-MACHINE.md).
 
 <br/>
 

@@ -119,10 +119,32 @@ var errPlatformACLUnsupported = errors.New("platform has no per-binary keychain 
 var errNotFound = errors.New("not found")
 
 // errMissingExecOrFormat surfaces a hush request invocation that
-// supplied neither --exec nor --format eval. Mapped to [ExitInputErr].
-// Locked stderr message: "hush: request: must specify --exec or
-// --format eval".
-var errMissingExecOrFormat = errors.New("hush: request: must specify --exec or --format eval")
+// supplied no delivery mode (--exec, --format eval or --scan). Mapped
+// to [ExitInputErr]. Locked stderr message: "hush: request: must
+// specify --exec, --format eval or --scan".
+var errMissingExecOrFormat = errors.New("hush: request: must specify --exec, --format eval or --scan")
+
+// errScanWithOtherMode surfaces --scan combined with --exec or
+// --format. Mapped to [ExitInputErr].
+var errScanWithOtherMode = errors.New("hush: request: --scan cannot be combined with --exec or --format eval")
+
+// errScanEmptyPath surfaces an empty --scan value. Mapped to
+// [ExitInputErr].
+var errScanEmptyPath = errors.New("hush: request: --scan needs a path")
+
+// errScanNeedsTTY surfaces --scan with a non-interactive stdin or
+// stdout. Raised before the keychain, the claim or any approval.
+// Mapped to [ExitInputErr].
+var errScanNeedsTTY = errors.New("hush: request: --scan requires an interactive terminal on stdin and stdout")
+
+// errScanPathMissing surfaces a --scan root that does not exist or
+// cannot be resolved. Raised before any approval. Mapped to
+// [ExitInputErr].
+var errScanPathMissing = errors.New("hush: request: --scan path not found")
+
+// errScanNoValues surfaces a scan where every fetched value was too
+// short to search for safely. Mapped to [ExitInputErr].
+var errScanNoValues = errors.New("hush: request: scan: no value long enough to search for")
 
 // errExecAndFormatBothSet surfaces a hush request invocation that
 // supplied both --exec and --format. Mapped to [ExitInputErr]. Locked
@@ -237,6 +259,11 @@ func mapErr(err error) int {
 		errors.Is(err, errNoTTY),
 		errors.Is(err, errMissingExecOrFormat),
 		errors.Is(err, errExecAndFormatBothSet),
+		errors.Is(err, errScanWithOtherMode),
+		errors.Is(err, errScanEmptyPath),
+		errors.Is(err, errScanNeedsTTY),
+		errors.Is(err, errScanPathMissing),
+		errors.Is(err, errScanNoValues),
 		errors.Is(err, errFormatNotEval),
 		errors.Is(err, errMaxUsesTooLow),
 		errors.Is(err, errInvalidScopeName),
