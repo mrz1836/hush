@@ -1,11 +1,29 @@
 # gitleaks fingerprint allowlist — false positives only.
-# All entries below are spec/config example values, test sentinels, or
-# fuzz corpus data, not real secrets.
-# Format: file:rule:startline
+# Every entry is a test fixture, a documentation example, fuzz corpus data
+# or a test name that a gitleaks rule mistakes for a secret. None is a
+# real credential.
+#
+# Two fingerprint forms:
+#   file:rule:line          that line, in directory scans and in any commit
+#                           that adds it at that line number
+#   commit:file:rule:line   one historical commit only (full-history scans)
+#
+# A fixture can need two entries: its current line (directory scans) and
+# the line it was added at (history scans). Line numbers drift when a file
+# is edited above an entry, and a stale entry silently stops matching.
+# Check the list from the repo root with the pinned gitleaks
+# (GITLEAKS_VERSION in .github/env/10-security.env); both must report
+# "no leaks found":
+#   gitleaks dir . --redact
+#   gitleaks git . --redact
+# New entries come from the "Fingerprint" field of the JSON report
+# (--report-format json --report-path <file>); drop the "./" prefix of
+# directory-scan paths.
 
 # --- Documentation: example Discord snowflakes ---
 docs/CONFIG-SCHEMA.md:discord-client-id:36
 docs/CONFIG-SCHEMA.md:discord-client-id:37
+docs/CONFIG-SCHEMA.md:discord-client-id:38
 
 # --- Config testdata: example Discord snowflakes ---
 internal/config/testdata/invalid/argon-memory-low.toml:discord-client-id:6
@@ -41,23 +59,40 @@ internal/config/testdata/valid/full-maximal.toml:discord-client-id:6
 internal/config/testdata/valid/full-maximal.toml:discord-client-id:8
 internal/config/testdata/valid/minimal-valid.toml:discord-client-id:6
 
-# --- Config tests ---
-internal/config/env_test.go:generic-api-key:269
-internal/config/env_test.go:generic-api-key:278
-internal/config/server_test.go:generic-api-key:340
+# --- Config tests: placeholder token value ---
+internal/config/server_test.go:generic-api-key:342
 
-# --- Logging redaction tests: sentinel secrets exercised by the redactor ---
+# --- Logging redaction tests: token-shaped fixtures exercised by the redactor ---
 internal/logging/redact_test.go:gcp-api-key:99
+internal/logging/redact_test.go:gcp-api-key:100
 internal/logging/redact_test.go:gcp-api-key:303
 internal/logging/redact_test.go:gcp-api-key:304
-internal/logging/redact_test.go:generic-api-key:206
+internal/logging/redact_test.go:gcp-api-key:305
+internal/logging/redact_test.go:generic-api-key:207
 internal/logging/redact_test.go:private-key:124
+internal/logging/redact_test.go:private-key:125
 internal/logging/redact_test.go:private-key:129
+internal/logging/redact_test.go:private-key:130
 internal/logging/redact_test.go:slack-app-token:114
+internal/logging/redact_test.go:slack-app-token:115
 internal/logging/redact_test.go:slack-bot-token:104
+internal/logging/redact_test.go:slack-bot-token:105
 internal/logging/redact_test.go:slack-webhook-url:119
+internal/logging/redact_test.go:slack-webhook-url:120
 internal/logging/redact_test.go:slack-webhook-url:310
 internal/logging/redact_test.go:slack-webhook-url:311
+internal/logging/redact_test.go:slack-webhook-url:312
+
+# --- Command-preview redaction: token-shaped fixtures, fuzz seeds, benchmark input ---
+internal/redact/redact_bench_test.go:generic-api-key:17
+internal/redact/redact_fuzz_test.go:curl-auth-header:43
+internal/redact/redact_fuzz_test.go:curl-auth-header:47
+internal/redact/redact_test.go:curl-auth-header:22
+internal/redact/redact_test.go:curl-auth-header:50
+internal/server/claim_handler_agent_test.go:curl-auth-header:206
+
+# --- CLI tests ---
+internal/cli/secret_lifecycle_test.go:generic-api-key:107
 
 # --- Supervise validator tests ---
 internal/supervise/validators/anthropic_test.go:generic-api-key:90
@@ -68,34 +103,16 @@ internal/token/testdata/fuzz/FuzzJWTValidate/alg-none:jwt:2
 
 # --- Integration harness: example Discord snowflake ---
 tests/integration/harness/server.go:discord-client-id:442
+tests/integration/harness/server.go:discord-client-id:499
 
-# --- Agent tests ---
-internal/agent/agent_test.go:generic-api-key:49
-
-# --- Cache tests ---
-internal/cache/file_test.go:generic-api-key:166
-
-# --- Crypto tests ---
-internal/chain/eth/crypto/crypto_test.go:generic-api-key:58
-internal/chain/eth/crypto/crypto_test.go:generic-api-key:80
-internal/chain/eth/crypto/crypto_test.go:generic-api-key:96
-internal/chain/eth/crypto/crypto_test.go:generic-api-key:215
-internal/chain/eth/crypto/crypto_test.go:generic-api-key:263
-internal/chain/eth/crypto/crypto_test.go:generic-api-key:512
-
-# --- CLI tests ---
-internal/cli/balance_test.go:generic-api-key:379
-internal/cli/config_test.go:generic-api-key:527
-internal/cli/config_test.go:generic-api-key:594
-internal/cli/secret_lifecycle_test.go:generic-api-key:107
-internal/cli/wallet_restore_test.go:generic-api-key:209
-internal/cli/wallet_test.go:generic-api-key:603
-
-# --- BSV tests ---
-internal/chain/bsv/tx_test_helpers_test.go:generic-api-key:161
-internal/chain/bsv/tx_test_helpers_test.go:generic-api-key:197
-
-# --- Redact fuzz/bench: token-shaped fixtures exercised by the redactor ---
-internal/redact/redact_bench_test.go:generic-api-key:17
-internal/redact/redact_fuzz_test.go:curl-auth-header:43
-internal/redact/redact_fuzz_test.go:curl-auth-header:47
+# --- Historical commits only: fixtures above at the line numbers they had
+# --- when added, plus spec docs since removed (an example snowflake,
+# --- example key fingerprints, and test names such as
+# --- TestClaim_DiscordTimeout_408 that a keyword rule matches)
+47128546f0af88a81d785134284d9871c1dc5e43:internal/config/server_test.go:generic-api-key:331
+47128546f0af88a81d785134284d9871c1dc5e43:specs/006-config-server/quickstart.md:discord-client-id:129
+7c2ff7a63ee17f35c765486d1e7f3f7ff51c3497:docs/sdd/SDD-12.md:discord-client-secret:191
+b9d57e7e992d86f437e91a0e747fc99ecf9c6099:internal/server/claim_handler_agent_test.go:curl-auth-header:203
+d0b015474db40322911e550e97b167693a4333b4:internal/logging/redact_test.go:generic-api-key:123
+d2b4030ada9d46443785c95ad8e94a77866eec26:specs/012-server-claim-handler/contracts/api.md:generic-api-key:31
+dc6aa84df409bd7ce97c74673b8fedd13b6cc069:specs/013-server-handlers-and-audit/contracts/api.md:generic-api-key:90
