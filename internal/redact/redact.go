@@ -45,6 +45,13 @@ var patterns = []struct {
 	{"slack", regexp.MustCompile(`xox[abopr]-[A-Za-z0-9-]{10,}`)},
 	// AWS access key ID.
 	{"aws-akid", regexp.MustCompile(`AKIA[0-9A-Z]{16}`)},
+	// Google API key: AIza + 35 chars = 39, one short of the
+	// high-entropy catch-all, so a standalone key needs its own rule.
+	{"google", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`)},
+	// Discord bot token: three dot-separated base64url parts (bot id,
+	// timestamp, HMAC). No part reaches 40 chars and the dots break the
+	// run, so the high-entropy catch-all never sees one.
+	{"discord", regexp.MustCompile(`\b[MNO][A-Za-z0-9_-]{23,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}`)},
 	// Generic high-entropy base64 — 40+ chars of [A-Za-z0-9+/=_-].
 	// Last in the chain so it only fires when nothing more specific
 	// matched. Long enough to avoid colliding with most identifiers.

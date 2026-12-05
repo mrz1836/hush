@@ -102,3 +102,58 @@ func TestCommandPreview_NoCatastrophicBacktrackOnLongInput(t *testing.T) {
 	// existed, this would hang.
 	_ = redact.CommandPreview(in)
 }
+
+// discordShapedToken builds a Discord-bot-token-shaped value at
+// runtime (26.6.38, the current shape) so no token-like literal sits
+// in the source.
+func discordShapedToken() string {
+	return "M" + strings.Repeat("T", 25) + "." + "GabcDE" + "." + strings.Repeat("x", 38)
+}
+
+// googleShapedKey builds a Google-API-key-shaped value at runtime.
+func googleShapedKey() string {
+	return "AIza" + strings.Repeat("B", 35)
+}
+
+func TestCommandPreview_DiscordBotToken(t *testing.T) {
+	tok := discordShapedToken()
+	in := `curl -H "Authorization: Bot ` + tok + `" https://discord.com/api/v10/users/@me`
+	got := redact.CommandPreview(in)
+	assert.NotContains(t, got, tok)
+	assert.NotContains(t, got, strings.Repeat("x", 38), "no segment may survive")
+	assert.Contains(t, got, "[redacted:discord]")
+	assert.Contains(t, got, "https://discord.com/api/v10/users/@me", "surrounding text is kept")
+}
+
+func TestCommandPreview_GoogleAPIKeyStandalone(t *testing.T) {
+	// 39 chars after a space: too short for the 40-char high-entropy
+	// catch-all, so only the dedicated pattern catches it.
+	key := googleShapedKey()
+	got := redact.CommandPreview("gcloud services call --api-key " + key)
+	assert.NotContains(t, got, key)
+	assert.Contains(t, got, "[redacted:google]")
+}
+
+func TestCommandPreview_GoogleAPIKeyInAssignment(t *testing.T) {
+	key := googleShapedKey()
+	got := redact.CommandPreview("GOOGLE_API_KEY=" + key + " ./run")
+	assert.NotContains(t, got, key)
+	assert.Contains(t, got, "[redacted:")
+}
+
+func TestCommandPreview_DiscordAndGoogleIdempotent(t *testing.T) {
+	in := "Bot " + discordShapedToken() + " key " + googleShapedKey()
+	once := redact.CommandPreview(in)
+	assert.Equal(t, once, redact.CommandPreview(once))
+}
+
+func TestCommandPreview_DottedNamesAreNotDiscordTokens(t *testing.T) {
+	cases := []string{
+		"tar czf release-v1.2.3.tar.gz dist/",
+		"go test ./internal/redact/... -run TestCommandPreview",
+		"kubectl get pods.metrics.k8s.io",
+	}
+	for _, in := range cases {
+		assert.Equal(t, in, redact.CommandPreview(in), "%q should pass through", in)
+	}
+}
