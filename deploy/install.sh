@@ -213,11 +213,13 @@ case "${OS}" in
 "" \
 "Next steps (run these yourself — install.sh creates no Keychain entries):" \
 "" \
-"  1. Store the vault passphrase in the macOS Keychain with the binary-path ACL:" \
+"  1. Store the vault passphrase in the macOS Keychain with the binary-path ACL." \
+"     The password flag comes last with no value, so security prompts for it" \
+"     without echo and it stays out of shell history and the process list:" \
 "       security add-generic-password \\" \
 "         -a \"${HUSH_USER}\" -s \"hush-vault-passphrase\" \\" \
 "         -T \"${RESOLVED_BIN_FOR_ACL}\" \\" \
-"         -U -w \"<YOUR-PASSPHRASE>\"" \
+"         -U -w" \
 "" \
 "  2. Run 'hush init' interactively to create the vault." \
 "" \

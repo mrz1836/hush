@@ -203,6 +203,7 @@ func TestDeploy_InstallIdempotent(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		assertTmutilLogExactlyOnce(t, logPath, stateDir)
 		assertBannerKeychainACL(t, first.stdout)
+		assertBannerPromptsForPassphrase(t, first.stdout)
 	}
 }
 
@@ -256,6 +257,31 @@ func assertBannerKeychainACL(t *testing.T, stdout []byte) {
 				return
 			}
 		}
+	}
+}
+
+// assertBannerPromptsForPassphrase enforces that the banner's
+// `security add-generic-password` invocation ends with a bare `-w`, so
+// `security` prompts for the passphrase instead of the operator typing
+// it into argv (visible in the process list) and shell history.
+func assertBannerPromptsForPassphrase(t *testing.T, stdout []byte) {
+	t.Helper()
+	wLines := 0
+	scanner := bufio.NewScanner(bytes.NewReader(stdout))
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		for i, tok := range fields {
+			if tok != "-w" {
+				continue
+			}
+			wLines++
+			if i != len(fields)-1 {
+				t.Errorf("banner passes a value after -w (passphrase in argv): %q", scanner.Text())
+			}
+		}
+	}
+	if wLines != 1 {
+		t.Errorf("expected exactly one -w in banner, got %d\nbanner:\n%s", wLines, stdout)
 	}
 }
 
