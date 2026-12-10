@@ -13,9 +13,13 @@ import (
 )
 
 // healthFixture renders an /hz response from a healthSnapshot.
-func healthFixture(snap healthSnapshot) http.HandlerFunc {
+func healthFixture(t *testing.T, snap healthSnapshot) http.HandlerFunc {
+	t.Helper()
+	body, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("encode health fixture: %v", err)
+	}
 	return func(w http.ResponseWriter, _ *http.Request) {
-		body, _ := json.Marshal(snap)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(body)
@@ -32,7 +36,7 @@ func TestHealth_HappyPath(t *testing.T) {
 		Status: "ok", Uptime: "1m0s", SecretsCount: 7, ActiveTokens: 2,
 		DiscordConnected: true, ConfigValid: true, VaultLoaded: true, ClockInSync: true,
 	}
-	srv := httptest.NewServer(healthFixture(snap))
+	srv := httptest.NewServer(healthFixture(t, snap))
 	t.Cleanup(srv.Close)
 
 	t.Run("TTY", func(t *testing.T) {
@@ -79,7 +83,7 @@ func TestHealth_PartialHealth_ExitErr(t *testing.T) {
 		Status: "ok", Uptime: "1m0s", DiscordConnected: false, ConfigValid: true,
 		VaultLoaded: true, ClockInSync: true,
 	}
-	srv := httptest.NewServer(healthFixture(snap))
+	srv := httptest.NewServer(healthFixture(t, snap))
 	t.Cleanup(srv.Close)
 
 	var stdout, stderr bytes.Buffer
@@ -144,10 +148,12 @@ func TestHealth_5xxServerError_ExitErr(t *testing.T) {
 func TestHealth_NoAuthRequired(t *testing.T) {
 	t.Parallel()
 	var seen string
+	respond := healthFixture(t, healthSnapshot{
+		Status: "ok", DiscordConnected: true, ConfigValid: true, VaultLoaded: true, ClockInSync: true,
+	})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = r.Header.Get("Authorization")
-		body, _ := json.Marshal(healthSnapshot{Status: "ok", DiscordConnected: true, ConfigValid: true, VaultLoaded: true, ClockInSync: true})
-		_, _ = w.Write(body)
+		respond(w, r)
 	}))
 	t.Cleanup(srv.Close)
 
@@ -167,16 +173,13 @@ func TestHealth_NoAuthRequired(t *testing.T) {
 func TestHealth_OutputNoSentinel(t *testing.T) {
 	t.Parallel()
 	sentinel := testutil.SentinelSecret(14)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		// Plant the sentinel as the uptime text — runHealth echoes
-		// the JSON body verbatim on a pipe, so this test verifies
-		// the response classifier paths don't shove the sentinel
-		// onto stderr or into a verbose-trace line.
-		body, _ := json.Marshal(healthSnapshot{
-			Status: "ok", Uptime: sentinel, DiscordConnected: true, ConfigValid: true,
-			VaultLoaded: true, ClockInSync: true,
-		})
-		_, _ = w.Write(body)
+	// Plant the sentinel as the uptime text — runHealth echoes
+	// the JSON body verbatim on a pipe, so this test verifies
+	// the response classifier paths don't shove the sentinel
+	// onto stderr or into a verbose-trace line.
+	srv := httptest.NewServer(healthFixture(t, healthSnapshot{
+		Status: "ok", Uptime: sentinel, DiscordConnected: true, ConfigValid: true,
+		VaultLoaded: true, ClockInSync: true,
 	}))
 	t.Cleanup(srv.Close)
 

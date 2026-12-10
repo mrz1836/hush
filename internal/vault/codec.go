@@ -47,13 +47,19 @@ type wireValue struct {
 // MarshalJSON base64-encodes the payload from inside the SecureBytes borrow.
 // No Go string is allocated for the secret value.
 func (w wireValue) MarshalJSON() ([]byte, error) {
-	var result []byte
+	var (
+		result  []byte
+		jsonErr error
+	)
 	err := w.sb.Use(func(b []byte) {
 		enc := base64.StdEncoding.EncodeToString(b)
-		result, _ = json.Marshal(enc)
+		result, jsonErr = json.Marshal(enc)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("vault: marshal value: %w", err)
+	}
+	if jsonErr != nil {
+		return nil, fmt.Errorf("vault: marshal value: %w", jsonErr)
 	}
 	return result, nil
 }
